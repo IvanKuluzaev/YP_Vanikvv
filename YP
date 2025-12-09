@@ -1,0 +1,303 @@
+import tkinter as tk
+from tkinter import ttk, messagebox
+import mysql.connector
+from mysql.connector import Error
+import math
+
+# --- КОНФИГУРАЦИЯ БД ---
+# ВПИШИ СЮДА СВОЙ ПАРОЛЬ ОТ MYSQL WORKBENCH
+DB_CONFIG = {
+    'host': 'localhost',
+    'user': 'root',
+    'password': 'root',
+    'database': 'master_pol'
+}
+
+# --- СТИЛИ ---
+FONT_MAIN = ("Segoe UI", 10)
+FONT_HEADER = ("Segoe UI", 12, "bold")
+COLOR_BG_MAIN = "#FFFFFF"
+COLOR_BG_SEC = "#F4E8D3"
+COLOR_ACCENT = "#67BA80"
+
+
+# --- ПОДКЛЮЧЕНИЕ ---
+def get_db_connection():
+    try:
+        conn = mysql.connector.connect(**DB_CONFIG)
+        return conn
+    except Error as e:
+        messagebox.showerror("Ошибка БД",
+                             f"Нет подключения к базе!\nПроверьте, запущен ли MySQL и верен ли пароль.\n{e}")
+        return None
+
+
+# --- ЛОГИКА (Скидки и Материалы) ---
+def calculate_material(product_type_id, material_type_id, count, param1, param2):
+    conn = get_db_connection()
+    if not conn: return -1
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT coefficient FROM product_types WHERE id=%s", (product_type_id,))
+        res_prod = cursor.fetchone()
+        cursor.execute("SELECT defect_rate FROM material_types WHERE id=%s", (material_type_id,))
+        res_mat = cursor.fetchone()
+
+        if not res_prod or not res_mat: return -1
+
+        coeff = res_prod[0]
+        defect_rate = res_mat[0]
+
+        if count <= 0 or param1 <= 0 or param2 <= 0: return -1
+
+        base_per_unit = param1 * param2 * coeff
+        total_pure = base_per_unit * count
+        # Формула: чистое / (1 - брак)
+        total_needed = total_pure / (1 - defect_rate)
+
+        return math.ceil(total_needed)
+    except:
+        return -1
+    finally:
+        conn.close()
+
+
+def calculate_discount(partner_id):
+    conn = get_db_connection()
+    if not conn: return 0
+    try:
+        cursor = conn.cursor()
+        # Считаем сумму всех продаж этого партнера
+        cursor.execute("SELECT SUM(quantity) FROM partner_products WHERE partner_id=%s", (partner_id,))
+        result = cursor.fetchone()[0]
+        total_sales = float(result) if result else 0
+
+        if total_sales < 10000:
+            return 0
+        elif 10000 <= total_sales < 50000:
+            return 5
+        elif 50000 <= total_sales < 300000:
+            return 10
+        else:
+            return 15
+    finally:
+        conn.close()
+
+
+# --- ИНТЕРФЕЙС ---
+class PartnerApp(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Мастер Пол - Партнеры")
+        self.geometry("900x600")
+        self.configure(bg=COLOR_BG_MAIN)
+        try:
+            self.iconbitmap("icon.ico")
+        except:
+            pass
+
+        self.style = ttk.Style()
+        self.style.theme_use("clam")
+        self.style.configure("TLabel", background=COLOR_BG_MAIN, font=FONT_MAIN)
+
+        # Шапка
+        self.header_frame = tk.Frame(self, bg=COLOR_BG_SEC, height=80)
+        self.header_frame.pack(fill="x")
+        try:
+            self.logo_img = tk.PhotoImage(file="logo.png").subsample(5, 5)
+            tk.Label(self.header_frame, image=self.logo_img, bg=COLOR_BG_SEC).pack(side="left", padx=10)
+        except:
+            tk.Label(self.header_frame, text="[LOGO]", bg=COLOR_BG_SEC).pack(side="left", padx=10)
+
+        tk.Label(self.header_frame, text="Список партнеров", font=FONT_HEADER, bg=COLOR_BG_SEC).pack(side="left",
+                                                                                                     padx=20)
+
+        # Область с прокруткой
+        self.list_frame = tk.Frame(self, bg=COLOR_BG_MAIN)
+        self.list_frame.pack(fill="both", expand=True, padx=10, pady=10)
+
+        self.canvas = tk.Canvas(self.list_frame, bg=COLOR_BG_MAIN)
+        self.scrollbar = ttk.Scrollbar(self.list_frame, orient="vertical", command=self.canvas.yview)
+        self.scrollable_frame = tk.Frame(self.canvas, bg=COLOR_BG_MAIN)
+
+        self.scrollable_frame.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.create_window((0, 0), window=self.scrollable_frame, anchor="nw")
+        self.canvas.configure(yscrollcommand=self.scrollbar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.scrollbar.pack(side="right", fill="y")
+
+        # Кнопка добавления
+        self.btn_add = tk.Button(self, text="Добавить партнера", bg=COLOR_ACCENT, fg="white", font=FONT_MAIN,
+                                 command=self.open_add_partner)
+        self.btn_add.pack(pady=10)
+
+        self.load_partners()
+
+    def load_partners(self):
+        # Очистка
+        for widget in self.scrollable_frame.winfo_children():
+            widget.destroy()
+
+        conn = get_db_connection()
+        if not conn: return
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM partners")
+            partners = cursor.fetchall()
+
+            for p in partners:
+                self.create_partner_card(p)
+        finally:
+            conn.close()
+
+    def create_partner_card(self, partner_data):
+        # p_id, type, name, director, email, phone, address, inn, rating
+        p_id = partner_data[0]
+
+        discount = calculate_discount(p_id)
+
+        card = tk.Frame(self.scrollable_frame, bg=COLOR_BG_SEC, bd=1, relief="solid")
+        card.pack(fill="x", pady=5, padx=5)
+
+        info_text = f"{partner_data[1]} | {partner_data[2]}\n{partner_data[3]}\n{partner_data[5]}\nРейтинг: {partner_data[8]}"
+
+        tk.Label(card, text=info_text, bg=COLOR_BG_SEC, justify="left", font=FONT_MAIN).pack(side="left", padx=10,
+                                                                                             pady=5)
+        tk.Label(card, text=f"{discount}%", bg=COLOR_BG_SEC, font=FONT_HEADER).pack(side="right", padx=20)
+
+        # Клик по карточке
+        bind_func = lambda e, pid=p_id: self.open_edit_partner(pid)
+        card.bind("<Button-1>", bind_func)
+        for child in card.winfo_children():
+            child.bind("<Button-1>", bind_func)
+
+    def open_add_partner(self):
+        EditorWindow(self)
+
+    def open_edit_partner(self, partner_id):
+        EditorWindow(self, partner_id)
+
+
+class EditorWindow(tk.Toplevel):
+    def __init__(self, parent, partner_id=None):
+        super().__init__(parent)
+        self.parent = parent
+        self.partner_id = partner_id
+        self.title("Редактирование" if partner_id else "Добавление")
+        self.geometry("400x550")
+        self.configure(bg=COLOR_BG_MAIN)
+        try:
+            self.iconbitmap("icon.ico")
+        except:
+            pass
+        self.create_widgets()
+        if partner_id: self.load_data()
+
+    def create_widgets(self):
+        fields = [("Наименование", "name"), ("Тип", "type"), ("Рейтинг", "rating"), ("Адрес", "address"),
+                  ("ФИО Директора", "director"), ("Телефон", "phone"), ("Email", "email"), ("ИНН", "inn")]
+        self.entries = {}
+        for label_text, key in fields:
+            tk.Label(self, text=label_text, bg=COLOR_BG_MAIN).pack(anchor="w", padx=20)
+            if key == "type":
+                entry = ttk.Combobox(self, values=["ЗАО", "ООО", "ПАО", "ОАО"])
+            else:
+                entry = tk.Entry(self)
+            entry.pack(fill="x", padx=20, pady=(0, 5))
+            self.entries[key] = entry
+
+        btn_frame = tk.Frame(self, bg=COLOR_BG_MAIN)
+        btn_frame.pack(pady=20)
+        tk.Button(btn_frame, text="Сохранить", bg=COLOR_ACCENT, fg="white", command=self.save).pack(side="left", padx=5)
+
+        if self.partner_id:
+            tk.Button(btn_frame, text="История продаж", bg="#F4E8D3", command=self.open_history).pack(side="left",
+                                                                                                      padx=5)
+
+    def load_data(self):
+        conn = get_db_connection()
+        if not conn: return
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM partners WHERE id=%s", (self.partner_id,))
+            row = cursor.fetchone()
+            # Заполняем поля
+            self.entries["type"].set(row[1])
+            self.entries["name"].insert(0, row[2])
+            self.entries["director"].insert(0, row[3])
+            self.entries["email"].insert(0, row[4])
+            self.entries["phone"].insert(0, row[5])
+            self.entries["address"].insert(0, row[6])
+            self.entries["inn"].insert(0, row[7])
+            self.entries["rating"].insert(0, row[8])
+        finally:
+            conn.close()
+
+    def save(self):
+        data = {k: v.get() for k, v in self.entries.items()}
+        try:
+            rating = int(data["rating"])
+            if rating < 0: raise ValueError
+        except:
+            messagebox.showerror("Ошибка", "Рейтинг должен быть целым положительным числом")
+            return
+
+        conn = get_db_connection()
+        if not conn: return
+        try:
+            cursor = conn.cursor()
+            if self.partner_id:
+                sql = "UPDATE partners SET type=%s, name=%s, director=%s, email=%s, phone=%s, address=%s, inn=%s, rating=%s WHERE id=%s"
+                val = (data["type"], data["name"], data["director"], data["email"], data["phone"], data["address"],
+                       data["inn"], rating, self.partner_id)
+                cursor.execute(sql, val)
+            else:
+                sql = "INSERT INTO partners (type, name, director, email, phone, address, inn, rating) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
+                val = (data["type"], data["name"], data["director"], data["email"], data["phone"], data["address"],
+                       data["inn"], rating)
+                cursor.execute(sql, val)
+            conn.commit()
+            self.parent.load_partners()
+            self.destroy()
+        except Error as e:
+            messagebox.showerror("Ошибка сохранения", str(e))
+        finally:
+            conn.close()
+
+    def open_history(self):
+        HistoryWindow(self, self.partner_id)
+
+
+class HistoryWindow(tk.Toplevel):
+    def __init__(self, parent, partner_id):
+        super().__init__(parent)
+        self.title("История реализации")
+        self.geometry("600x400")
+
+        tk.Button(self, text="Назад", command=self.destroy).pack(anchor="nw", padx=10, pady=10)
+
+        tree = ttk.Treeview(self, columns=("products", "qty", "date"), show="headings")
+        tree.heading("products", text="Продукция")
+        tree.heading("qty", text="Количество")
+        tree.heading("date", text="Дата")
+        tree.pack(fill="both", expand=True, padx=10, pady=10)
+
+        conn = get_db_connection()
+        if conn:
+            try:
+                cursor = conn.cursor()
+                cursor.execute("""
+                    SELECT p.title, pp.quantity, pp.sale_date 
+                    FROM partner_products pp
+                    JOIN products p ON pp.product_id = p.id
+                    WHERE pp.partner_id = %s
+                """, (partner_id,))
+                for row in cursor.fetchall():
+                    tree.insert("", "end", values=row)
+            finally:
+                conn.close()
+
+
+if __name__ == "__main__":
+    app = PartnerApp()
+    app.mainloop()
